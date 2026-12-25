@@ -1,0 +1,82 @@
+# Используем Ubuntu 22.04 LTS (можно заменить на 24.04)
+FROM ubuntu:22.04
+
+# Отключаем интерактивные запросы при установке пакетов
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Устанавливаем системные зависимости:
+# – nginx, supervisor (для управления двумя процессами)
+# – curl, wget, git (базовые утилиты)
+# – gdal, libgdal-dev, libpq-dev (GDAL и PostgreSQL)
+# – build-essential (для сборки пакетов)
+# – и другие необходимые библиотеки
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    nginx \
+    supervisor \
+    curl \
+    wget \
+    git \
+    gdal-bin \
+    libgdal-dev \
+    libpq-dev \
+    build-essential \
+    ca-certificates \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
+# Устанавливаем Miniconda
+ENV CONDA_DIR=/opt/conda
+RUN wget --quiet https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh -O ~/miniconda.sh && \
+    /bin/bash ~/miniconda.sh -b -p $CONDA_DIR && \
+    rm ~/miniconda.sh && \
+    $CONDA_DIR/bin/conda clean -afy
+
+# Добавляем conda в PATH для всех пользователей
+ENV PATH=$CONDA_DIR/bin:$PATH
+
+# Создаём conda-окружение с Python 3.10 (можно сменить версию)
+# Устанавливаем GDAL, numpy, psycopg2 через conda-forge (они могут потребовать компиляции)
+# Затем через pip ставим Django, django-filer, django-mptt, django-cleanup, gunicorn
+RUN conda create -n django_env python=3.10 -y && \
+    /bin/bash -c "source activate multicomp && \
+    conda install -c conda-forge gdal numpy psycopg2 -y && \
+    pip install --no-cache-dir \
+        Django \
+        django-filer \
+        django-mptt \
+        django-cleanup \
+        gunicorn"
+
+# Активируем окружение по умолчанию при входе в контейнер
+ENV PATH=/opt/conda/envs/multicomp/bin:$PATH
+
+# Рабочая директория проекта
+WORKDIR /app
+
+# Копируем код Django-приложения (предполагается, что в контексте сборки есть папка проекта)
+# Например, проект лежит в локальной папке ./app, и в ней находятся manage.py, settings.py и т.д.
+COPY . /app/
+
+# Создаём директории для статики и медиафайлов (их раздаёт nginx)
+RUN mkdir -p /app/static /app/media
+
+# Собираем статику Django (требуется файл settings.py)
+# При необходимости задайте переменную окружения DJANGO_SETTINGS_MODULE
+RUN python manage.py collectstatic --noinput
+
+# Копируем конфигурацию nginx для нашего приложения
+# Создайте файл nginx.conf в той же папке, что и Dockerfile
+COPY nginx.conf /etc/nginx/sites-available/default
+
+# Удаляем дефолтный конфиг nginx, если он мешает (необязательно)
+RUN rm -f /etc/nginx/sites-enabled/default && \
+    ln -s /etc/nginx/sites-available/default /etc/nginx/sites-enabled/
+
+# Копируем конфигурацию supervisor для запуска nginx и gunicorn
+COPY supervisord.conf /etc/supervisor/conf.d/supervisord.conf
+
+# Открываем порт для nginx
+EXPOSE 80
+
+# Запускаем supervisor (управляет обоими процессами)
+CMD ["/usr/bin/supervisord", "-n", "-c", "/etc/supervisor/supervisord.conf"]

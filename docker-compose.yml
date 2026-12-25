@@ -1,0 +1,51 @@
+version: '3.8'
+
+services:
+  db:
+    image: postgres:15
+    container_name: django_db
+    restart: always
+    environment:
+      POSTGRES_DB: mydjango
+      POSTGRES_USER: django_user
+      POSTGRES_PASSWORD: django_pass
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"    # опционально – если нужно подключаться с хоста
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U django_user -d mydjango"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  web:
+    build: .          # используем Dockerfile из текущей директории
+    container_name: django_app
+    restart: always
+    command: >
+      sh -c "python manage.py migrate &&
+             python manage.py runserver 0.0.0.0:8000"
+    volumes:
+      - .:/app                     # монтируем код для разработки (горячая перезагрузка)
+      - static_volume:/app/static  # если собираете статику
+      - media_volume:/app/media    # для загруженных файлов
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      - DATABASE_URL=postgresql://django_user:django_pass@db:5432/mydjango
+      # Или традиционные настройки Django:
+      - DB_NAME=mydjango
+      - DB_USER=django_user
+      - DB_PASSWORD=django_pass
+      - DB_HOST=db
+      - DB_PORT=5432
+      - DEBUG=1
+
+volumes:
+  postgres_data:
+  static_volume:
+  media_volume:
